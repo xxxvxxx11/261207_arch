@@ -2,7 +2,11 @@
 
 - 리전: AWS 서울 리전 `ap-northeast-2`
 - 대상: 사용자 1명 단계와 사용자 1,000명 단계
-- 도식: [AWS 2026 아이콘 키트 기반 편집 가능한 draw.io 원본](diagrams/order-service-kubernetes.drawio)
+- 미리보기:
+
+  ![AWS Kubernetes 아키텍처 미리보기](diagrams/order-service-kubernetes-preview.svg)
+
+- 편집 원본: [AWS 2026 아이콘 키트 기반 draw.io 파일](diagrams/order-service-kubernetes.drawio)
 - 전제: 사용자 수만으로 EC2 사양·Pod 수·RDS 용량을 확정하지 않는다. 피크 RPS, 주문/조회 비율, 목표 응답 시간, 데이터 크기와 부하 테스트 결과로 실제 용량을 산정한다.
 
 ## 1. 사용자 1명 단계 — 단일 노드 K3s 최소 구성
