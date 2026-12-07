@@ -1,7 +1,7 @@
 # 쇼핑몰 주문 웹 서비스 AWS Kubernetes 설계 초안
 
 - 리전: AWS 서울 리전 `ap-northeast-2`
-- 대상: 사용자 1명 단계와 사용자 1,000명 단계
+- 대상: 사용자 1명, 1,000명, 1만~10만명, 50만명, 100만명 단계
 - 미리보기:
 
   ![AWS Kubernetes 아키텍처 미리보기](diagrams/order-service-kubernetes-preview.svg)
@@ -178,3 +178,282 @@ flowchart LR
 - [ ] Pod 수 증가가 RDS 연결 수 폭증으로 이어지지 않도록 커넥션 풀 상한, 재시도·타임아웃, 주문 멱등성 정책을 설정한다.
 - [ ] RDS Multi-AZ 장애 조치 시 애플리케이션 재연결과 주문 중복 방지 처리를 검증하고, 대기 DB에 읽기 연결이 없는지 점검한다.
 - [ ] AWS Pricing Calculator로 서울 리전의 EKS, EC2 워커, ALB, RDS Multi-AZ, NAT Gateway 또는 VPC 엔드포인트, EBS, 백업, 로그·지표 및 데이터 전송 비용을 산정한다.
+
+---
+
+## 3. 사용자 1만~10만 단계 — 읽기·정적 콘텐츠·반복 조회 분리
+
+### 1) 병목과 장애 범위(단일 장애점)
+
+- 웹/API Pod와 워커 노드를 수평 확장해도 상품·카테고리·주문 내역처럼 읽기 빈도가 높은 요청이 RDS 주 DB에 집중되면 DB CPU, 읽기 IOPS, 연결 수와 잠금 경합이 병목이 된다.
+- RDS Read Replica는 비동기 복제이므로 복제 지연이 발생할 수 있다. 주문 직후 상태 확인, 결제 상태처럼 최신성이 필요한 읽기를 복제본으로 보내면 오래된 결과가 표시될 수 있다.
+- ElastiCache가 단일 노드이거나 캐시 장애·대량 캐시 미스에 대비하지 않으면 RDS 주 DB로 트래픽이 급증하는 캐시 스탬피드가 생길 수 있다.
+- 정적 파일을 웹/API Pod에서 직접 제공하면 애플리케이션 CPU·네트워크와 배포가 정적 파일 트래픽의 영향을 받는다. S3 원본 또는 CloudFront 설정 오류는 파일 제공 범위에 영향을 준다.
+- RDS Multi-AZ 대기 DB는 고가용성용 동기 복제 대상이며, Read Replica와 역할이 다르다. 대기 DB에는 애플리케이션 읽기 요청을 보내지 않는다.
+
+### 2) 바꿀 AWS 구성
+
+- EKS 다중 AZ, ALB, EC2 워커 노드, 웹/API Deployment와 RDS Multi-AZ 주·대기 DB 구성을 유지한다.
+- **읽기 경로:** RDS 주 DB는 주문 쓰기와 최신성이 필요한 읽기를 처리한다. 별도의 RDS Read Replica는 상품·카탈로그·지연 허용 주문 조회처럼 읽기 부하를 분산할 수 있는 요청만 처리한다.
+- **반복 조회:** ElastiCache for Redis를 다중 AZ 복제 그룹으로 구성한다. 상품·카테고리·세션 등 적합한 데이터를 TTL, 무효화, 요청 병합 정책과 함께 캐시한다. 캐시는 원본 주문 데이터가 아니다.
+- **정적 파일:** 이미지·CSS·JavaScript·첨부 파일은 S3에 저장하고 CloudFront를 통해 배포한다. 동적 API는 기존 ALB → EKS 경로로 유지한다.
+- **운영 보호:** Cache hit ratio, evictions, Redis 메모리·연결 수, Read Replica lag, RDS 연결 수·쿼리 지연, CloudFront cache hit ratio·오류율을 관측하고 알림을 둔다.
+
+### 3) 개선되는 Well-Architected 기둥과 증가 비용·운영 부담
+
+- **성능 효율성:** CloudFront가 정적 콘텐츠를 엣지에서 제공하고, Redis와 Read Replica가 반복·지연 허용 읽기를 분산해 주 DB의 부하를 낮춘다.
+- **신뢰성:** RDS Multi-AZ는 장애 조치용으로 유지하고, Redis 다중 AZ와 캐시 장애 시 DB 보호 정책으로 일부 계층 장애의 영향을 줄인다.
+- **운영 우수성:** 캐시 적중률, ReplicaLag, 원본 S3 오류, CloudFront 오류를 계층별로 관측해 병목 원인을 분리한다.
+- **보안:** S3 버킷은 비공개로 유지하고 CloudFront만 원본에 접근하게 하며, 캐시·DB 접근은 워커 Pod 보안 경계와 최소 권한 IAM으로 제한한다.
+- **비용·운영 부담:** Read Replica, ElastiCache 복제 그룹, CloudFront 요청·전송, S3 저장·요청 비용이 추가된다. 캐시 키·TTL·무효화, 읽기/쓰기 라우팅과 복제 지연에 따른 일관성 정책을 운영해야 한다.
+
+### 4) Mermaid 흐름도
+
+```mermaid
+flowchart LR
+  U[사용자] -->|정적 파일 HTTPS 요청| CF[Amazon CloudFront]
+  U -->|동적 API HTTPS 요청| ALB[Application Load Balancer]
+
+  subgraph REGION[서울 리전 ap-northeast-2]
+    S3[(Amazon S3 정적 파일 원본)]
+
+    subgraph VPC[VPC]
+      subgraph AZA[가용영역 ap-northeast-2a]
+        subgraph APPA[프라이빗 워커 노드 서브넷 A]
+          PODA[웹/API Pod A]
+        end
+        subgraph DBA[프라이빗 DB 서브넷 A]
+          PRIMARY[(RDS 주 DB)]
+          REPLICA[(RDS Read Replica)]
+        end
+      end
+      subgraph AZC[가용영역 ap-northeast-2c]
+        subgraph APPC[프라이빗 워커 노드 서브넷 C]
+          PODC[웹/API Pod C]
+        end
+        subgraph DBC[프라이빗 DB 서브넷 C]
+          STANDBY[(RDS 대기 DB)]
+        end
+      end
+      CACHE[(ElastiCache for Redis)]
+    end
+  end
+
+  CF -->|정적 파일 원본 조회| S3
+  ALB -->|대상 그룹 트래픽 전달| PODA
+  ALB -->|대상 그룹 트래픽 전달| PODC
+  PODA -->|반복 조회 캐시 조회·갱신| CACHE
+  PODC -->|반복 조회 캐시 조회·갱신| CACHE
+  PODA -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODC -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODA -->|지연 허용 읽기| REPLICA
+  PODC -->|지연 허용 읽기| REPLICA
+  PRIMARY -.->|동기 복제 전용 — 읽기 요청 없음| STANDBY
+  PRIMARY -.->|비동기 복제 — 복제 지연 가능| REPLICA
+```
+
+### 5) draw.io AWS 아이콘 도식 고도화 경계·구성 요소
+
+리전(`ap-northeast-2`) → VPC → 2개 AZ → 퍼블릭·프라이빗 워커 노드·프라이빗 DB·프라이빗 캐시 서브넷 경계를 그리고, CloudFront, 비공개 S3 원본, ALB, EKS·EC2 워커 노드·웹/API Pod, ElastiCache Redis, RDS 주/대기 DB와 별도 Read Replica, 보안 그룹·CloudWatch를 배치한다.
+
+---
+
+## 4. 사용자 50만 단계 — EC2 Auto Scaling으로 웹 계층 용량 조절
+
+### 1) 병목과 장애 범위(단일 장애점)
+
+- 트래픽 급증 시 Pod만 늘리고 이를 배치할 EC2 워커 노드가 부족하면 Pending Pod가 늘어나며 처리량이 증가하지 않는다. 반대로 노드 확장이 늦으면 ALB 대기 시간과 오류율이 상승할 수 있다.
+- 고정된 EC2 수는 평상시 유휴 비용을 높이고 피크에는 웹/API 처리 용량 부족을 만든다. 스케일 인이 너무 빠르면 연결 중인 요청 또는 종료 중인 Pod에 영향을 줄 수 있다.
+- 워커 노드가 여러 대로 늘어도 RDS 주 DB의 쓰기 처리량, 연결 수, Redis 핫키, Read Replica 복제 지연은 별도의 병목으로 남는다.
+- Auto Scaling Group의 최소·최대·원하는 용량, 다중 AZ 균형, 헬스 체크·드레이닝 설정이 잘못되면 한 AZ 또는 일부 노드에 부하가 집중될 수 있다.
+
+### 2) 바꿀 AWS 구성
+
+- EKS Managed Node Group의 EC2 워커 노드를 Auto Scaling Group으로 관리한다. 최소 2개 AZ에 걸쳐 최소·원하는·최대 용량을 정하고, 한 AZ 장애 시에도 남은 AZ가 감당할 수 있는 N+1 여유를 둔다.
+- HPA는 CPU·메모리 또는 요청률로 웹/API Pod 수를 조절하고, Cluster Autoscaler 또는 Karpenter가 배치 불가 Pod 수요에 맞춰 EC2 Auto Scaling Group의 워커 노드 수를 조절한다.
+- ALB 대상 그룹의 deregistration delay, Pod terminationGracePeriodSeconds, readiness probe와 PodDisruptionBudget을 맞춰 스케일 인·배포 중 연결을 안전하게 드레이닝한다.
+- CloudFront/S3, ElastiCache, RDS Read Replica, RDS Multi-AZ를 그대로 유지한다. 노드 수 증가가 RDS 연결 폭증으로 이어지지 않도록 Pod별 커넥션 풀 상한을 설정한다.
+- EC2 CPU·메모리·네트워크, ASG desired/in-service/pending 인스턴스, 노드 조인 시간, Pending Pod, HPA·노드 확장 지연, ALB 지연·5xx를 함께 모니터링한다.
+
+### 3) 개선되는 Well-Architected 기둥과 증가 비용·운영 부담
+
+- **성능 효율성:** 요청량에 맞춰 웹/API Pod와 그 실행 기반인 EC2 워커 노드 수를 함께 늘려 피크 처리량을 확보한다.
+- **신뢰성:** 다중 AZ ASG와 헬스 체크가 비정상 노드를 교체하고, AZ 간 용량 균형으로 단일 노드·AZ 장애 영향을 줄인다.
+- **비용 최적화:** 비피크에는 노드 수를 줄이고 피크에만 확장할 수 있지만, 최소 용량·스케일 아웃 여유와 신규 노드 준비 시간의 균형이 필요하다.
+- **운영 우수성:** 확장 임계치, 최대 용량, 장애 시 용량, 드레이닝·롤백·알림을 코드와 운영 절차로 관리한다.
+- **비용·운영 부담:** 추가 EC2·EBS·네트워크·로그 비용과 함께 스케일 정책 튜닝, 용량 계획, 이미지 캐시·노드 부팅 시간, 과도한 확장 또는 스케일 인 방지 운영이 늘어난다.
+
+### 4) Mermaid 흐름도
+
+```mermaid
+flowchart LR
+  U[사용자] -->|동적 API HTTPS 요청| ALB[Application Load Balancer]
+
+  subgraph REGION[서울 리전 ap-northeast-2]
+    subgraph VPC[VPC]
+      subgraph AZA[가용영역 ap-northeast-2a]
+        ASGA[EC2 Auto Scaling 워커 노드 A]
+        PODA[웹/API Pod A]
+      end
+      subgraph AZC[가용영역 ap-northeast-2c]
+        ASGC[EC2 Auto Scaling 워커 노드 C]
+        PODC[웹/API Pod C]
+      end
+      PRIMARY[(RDS 주 DB)]
+      STANDBY[(RDS 대기 DB)]
+      REPLICA[(RDS Read Replica)]
+      CACHE[(ElastiCache Redis)]
+    end
+    HPA[Horizontal Pod Autoscaler]
+    CA[Cluster Autoscaler 또는 Karpenter]
+  end
+
+  ALB -->|AZ A 대상 그룹 트래픽| PODA
+  ALB -->|AZ C 대상 그룹 트래픽| PODC
+  HPA -->|Pod replica 수 조절| PODA
+  HPA -->|Pod replica 수 조절| PODC
+  CA -->|ASG 용량 조절| ASGA
+  CA -->|ASG 용량 조절| ASGC
+  ASGA -->|Pod 실행 용량 제공| PODA
+  ASGC -->|Pod 실행 용량 제공| PODC
+  PODA -->|캐시 조회·갱신| CACHE
+  PODC -->|캐시 조회·갱신| CACHE
+  PODA -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODC -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODA -->|지연 허용 읽기| REPLICA
+  PODC -->|지연 허용 읽기| REPLICA
+  PRIMARY -.->|동기 복제 전용 — 읽기 요청 없음| STANDBY
+  PRIMARY -.->|비동기 복제 — 복제 지연 가능| REPLICA
+```
+
+### 5) draw.io AWS 아이콘 도식 고도화 경계·구성 요소
+
+리전(`ap-northeast-2`) → VPC → 2개 AZ → 각 AZ의 퍼블릭·프라이빗 워커 노드·DB·캐시 서브넷 경계를 그리고, ALB, EKS, HPA, Cluster Autoscaler 또는 Karpenter, AZ별 EC2 Auto Scaling Group·워커 노드·웹/API Pod, ElastiCache, RDS 주/대기·Read Replica, CloudFront/S3와 CloudWatch Auto Scaling 지표를 배치한다.
+
+---
+
+## 5. 사용자 100만 단계 — SQS와 Lambda를 이용한 주문 후속 작업 비동기화
+
+### 1) 병목과 장애 범위(단일 장애점)
+
+- 주문 생성 요청 안에서 알림 전송, 재고 후처리, 영수증 생성, 분석 이벤트 전달을 동기 실행하면 웹/API Pod와 DB 연결이 오래 점유되어 응답 시간이 악화된다.
+- SQS 소비량이 발행량보다 낮으면 큐 적체와 후속 처리 지연이 발생한다. Lambda 동시성을 무제한으로 늘리면 RDS 주 DB·외부 API에 쓰기 폭주를 만들 수 있다.
+- SQS Standard는 중복 전달과 순서 변경이 가능하다. Lambda가 같은 주문 후속 작업을 여러 번 실행해도 안전하도록 멱등성 키와 상태 전이를 구현해야 한다.
+- 실패 메시지를 격리할 DLQ, 재시도·visibility timeout·예약된 재처리 절차가 없으면 오류가 반복되거나 업무 누락을 발견하기 어렵다.
+- SQS/Lambda는 비동기 후속 작업용이다. 주문 생성의 핵심 트랜잭션 성공 여부와 즉시 사용자 응답은 RDS 주 DB와 웹/API 경로에서 확정해야 한다.
+
+### 2) 바꿀 AWS 구성
+
+- 주문 웹/API Pod는 주문 트랜잭션을 RDS 주 DB에 확정한 뒤, Transactional Outbox 또는 동등한 내구성 있는 발행 절차로 주문 후속 작업 이벤트를 SQS Standard Queue에 전달한다.
+- Lambda는 SQS event source mapping으로 메시지를 배치 처리한다. 알림·재고 반영·영수증·분석 등 후속 작업을 실행하며, 필요한 결과만 RDS 주 DB 또는 해당 외부 서비스에 기록한다.
+- 실패한 메시지는 설정한 재시도 횟수 뒤 DLQ로 이동한다. DLQ 재처리는 원인 수정 후 통제된 동시성으로 수행하고, 메시지 보존 기간·visibility timeout·batch size를 작업 시간에 맞춘다.
+- Lambda reserved concurrency 또는 event source maximum concurrency로 DB와 외부 API를 보호한다. 함수는 멱등성 키, 제한된 재시도, 지수 백오프와 관측 가능한 오류 처리를 적용한다.
+- 앞 단계의 CloudFront/S3, ElastiCache, RDS Read Replica, EC2 Auto Scaling 기반 EKS 워커 노드, RDS Multi-AZ를 유지한다. 주문 쓰기와 최신성 읽기는 계속 RDS 주 DB로, 지연 허용 읽기만 Read Replica로 보낸다.
+
+### 3) 개선되는 Well-Architected 기둥과 증가 비용·운영 부담
+
+- **성능 효율성:** 오래 걸리는 후속 작업을 요청 경로에서 분리해 주문 API의 응답 시간과 웹/API Pod·DB 연결 점유를 줄인다.
+- **신뢰성:** SQS의 내구성 있는 버퍼, Lambda 재시도, DLQ와 멱등성 처리가 일시 장애·중복 전달을 흡수한다.
+- **운영 우수성:** 큐 깊이, 오래된 메시지 지연, DLQ 수, Lambda 오류·duration·throttle을 기준으로 처리량과 장애를 관측하고 재처리 절차를 표준화한다.
+- **보안:** Lambda IAM 역할은 필요한 SQS·RDS·알림 서비스 권한만 갖고, 메시지·로그·DLQ 데이터는 KMS 암호화와 민감정보 마스킹을 적용한다.
+- **비용 최적화의 상충:** Lambda 요청·실행 시간, SQS 요청, DLQ 보존·재처리, 로그·지표 비용이 추가된다. 잘못된 배치 크기·동시성은 비용과 DB 부하를 동시에 높일 수 있다.
+- **운영 부담:** 이벤트 스키마 버전, Outbox 발행, 멱등성, 순서·중복 정책, DLQ 재처리, 동시성 제한, 외부 API 실패·재시도 정책을 운영해야 한다.
+
+### 4) Mermaid 흐름도
+
+```mermaid
+flowchart LR
+  U[사용자] -->|주문 API HTTPS 요청| API[웹/API Pod]
+  API -->|주문 트랜잭션 쓰기| PRIMARY[(RDS 주 DB)]
+  API -->|후속 작업 이벤트 발행| SQS[[Amazon SQS Standard Queue]]
+  SQS -->|배치 메시지 전달| LAMBDA[AWS Lambda]
+  LAMBDA -->|후속 작업 결과 기록| PRIMARY
+  SQS -->|재시도 초과 메시지 격리| DLQ[[SQS Dead Letter Queue]]
+  PRIMARY -.->|동기 복제 전용 — 읽기 요청 없음| STANDBY[(RDS 대기 DB)]
+  PRIMARY -.->|비동기 복제 — 지연 허용 읽기용| REPLICA[(RDS Read Replica)]
+```
+
+### 5) draw.io AWS 아이콘 도식 고도화 경계·구성 요소
+
+리전(`ap-northeast-2`) → VPC → 2개 AZ → 퍼블릭·프라이빗 워커 노드·DB·캐시 서브넷 경계를 그리고, CloudFront/S3, ALB, EKS·HPA·EC2 Auto Scaling 워커 노드·웹/API Pod, ElastiCache, RDS 주/대기·Read Replica, SQS·DLQ·Lambda, IAM 역할, KMS, CloudWatch·알림을 배치한다.
+
+---
+
+## 6. 사용자 100만 단계 전체 구성 Mermaid flowchart LR
+
+```mermaid
+flowchart LR
+  U[사용자] -->|정적 파일 HTTPS 요청| CF[Amazon CloudFront]
+  U -->|동적 API HTTPS 요청| ALB[Application Load Balancer]
+
+  subgraph REGION[서울 리전 ap-northeast-2]
+    S3[(Amazon S3 정적 파일 원본)]
+    SQS[[Amazon SQS Standard Queue]]
+    DLQ[[SQS Dead Letter Queue]]
+    LAMBDA[AWS Lambda]
+
+    subgraph VPC[VPC]
+      subgraph AZA[가용영역 ap-northeast-2a]
+        subgraph PUBA[퍼블릭 서브넷 A]
+          ALBA[ALB 노드 A]
+        end
+        subgraph APPA[프라이빗 워커 노드 서브넷 A]
+          ASGA[EC2 Auto Scaling 워커 노드 A]
+          PODA[웹/API Pod A]
+        end
+        subgraph DBA[프라이빗 DB 서브넷 A]
+          PRIMARY[(RDS 주 DB)]
+          REPLICA[(RDS Read Replica)]
+        end
+      end
+
+      subgraph AZC[가용영역 ap-northeast-2c]
+        subgraph PUBC[퍼블릭 서브넷 C]
+          ALBC[ALB 노드 C]
+        end
+        subgraph APPC[프라이빗 워커 노드 서브넷 C]
+          ASGC[EC2 Auto Scaling 워커 노드 C]
+          PODC[웹/API Pod C]
+        end
+        subgraph DBC[프라이빗 DB 서브넷 C]
+          STANDBY[(RDS 대기 DB)]
+        end
+      end
+
+      CACHE[(ElastiCache for Redis)]
+    end
+
+    EKS[EKS 관리형 control plane]
+    HPA[Horizontal Pod Autoscaler]
+    CA[Cluster Autoscaler 또는 Karpenter]
+  end
+
+  CF -->|정적 파일 원본 조회| S3
+  ALB -->|AZ A로 요청 분산| ALBA
+  ALB -->|AZ C로 요청 분산| ALBC
+  ALBA -->|대상 그룹 트래픽 전달| PODA
+  ALBC -->|대상 그룹 트래픽 전달| PODC
+  HPA -->|Pod replica 수 조절| PODA
+  HPA -->|Pod replica 수 조절| PODC
+  CA -->|ASG 용량 조절| ASGA
+  CA -->|ASG 용량 조절| ASGC
+  EKS -->|스케줄링 및 상태 관리| ASGA
+  EKS -->|스케줄링 및 상태 관리| ASGC
+  ASGA -->|Pod 실행 용량 제공| PODA
+  ASGC -->|Pod 실행 용량 제공| PODC
+  PODA -->|반복 조회 캐시 조회·갱신| CACHE
+  PODC -->|반복 조회 캐시 조회·갱신| CACHE
+  PODA -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODC -->|주문 쓰기·최신성 읽기| PRIMARY
+  PODA -->|지연 허용 읽기| REPLICA
+  PODC -->|지연 허용 읽기| REPLICA
+  PODA -->|주문 후속 작업 이벤트 발행| SQS
+  PODC -->|주문 후속 작업 이벤트 발행| SQS
+  SQS -->|배치 메시지 전달| LAMBDA
+  LAMBDA -->|후속 작업 결과 기록| PRIMARY
+  SQS -->|재시도 초과 메시지 격리| DLQ
+  PRIMARY -.->|동기 복제 — 대기 DB 읽기 요청 없음| STANDBY
+  PRIMARY -.->|비동기 복제 — Read Replica 지연 가능| REPLICA
+```
+
+> RDS Multi-AZ 대기 DB는 고가용성·장애 조치용이며 애플리케이션 읽기 대상이 아니다. RDS Read Replica만 지연 허용 읽기를 처리하고, 비동기 복제 지연이 있을 수 있다. SQS/Lambda는 주문 후속 작업만 비동기화하며 주문 트랜잭션의 최종 확정은 RDS 주 DB에서 수행한다.
