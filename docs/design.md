@@ -363,14 +363,46 @@ flowchart LR
 
 ```mermaid
 flowchart LR
-  U[사용자] -->|주문 API HTTPS 요청| API[웹/API Pod]
-  API -->|주문 트랜잭션 쓰기| PRIMARY[(RDS 주 DB)]
-  API -->|후속 작업 이벤트 발행| SQS[[Amazon SQS Standard Queue]]
-  SQS -->|배치 메시지 전달| LAMBDA[AWS Lambda]
+  U[사용자] -->|주문 API HTTPS 요청| ALB[Application Load Balancer]
+
+  subgraph REGION[서울 리전 ap-northeast-2]
+    SQS[[Amazon SQS Standard Queue]]
+    DLQ[[SQS Dead Letter Queue]]
+    LAMBDA[AWS Lambda]
+
+    subgraph VPC[VPC]
+      subgraph AZA[가용영역 ap-northeast-2a]
+        subgraph APPA[프라이빗 워커 노드 서브넷 A]
+          APIA[웹/API Pod A]
+        end
+        subgraph DBA[프라이빗 DB 서브넷 A]
+          PRIMARY[(RDS 주 DB)]
+          REPLICA[(RDS Read Replica)]
+        end
+      end
+
+      subgraph AZC[가용영역 ap-northeast-2c]
+        subgraph APPC[프라이빗 워커 노드 서브넷 C]
+          APIC[웹/API Pod C]
+        end
+        subgraph DBC[프라이빗 DB 서브넷 C]
+          STANDBY[(RDS 대기 DB)]
+        end
+      end
+    end
+  end
+
+  ALB -->|AZ A 대상 그룹 트래픽| APIA
+  ALB -->|AZ C 대상 그룹 트래픽| APIC
+  APIA -->|주문 트랜잭션 쓰기| PRIMARY
+  APIC -->|주문 트랜잭션 쓰기| PRIMARY
+  APIA -->|후속 작업 이벤트 발행| SQS
+  APIC -->|후속 작업 이벤트 발행| SQS
+  SQS -->|배치 메시지 전달| LAMBDA
   LAMBDA -->|후속 작업 결과 기록| PRIMARY
-  SQS -->|재시도 초과 메시지 격리| DLQ[[SQS Dead Letter Queue]]
-  PRIMARY -.->|동기 복제 전용 — 읽기 요청 없음| STANDBY[(RDS 대기 DB)]
-  PRIMARY -.->|비동기 복제 — 지연 허용 읽기용| REPLICA[(RDS Read Replica)]
+  SQS -->|재시도 초과 메시지 격리| DLQ
+  PRIMARY -.->|동기 복제 전용 — 읽기 요청 없음| STANDBY
+  PRIMARY -.->|비동기 복제 — 지연 허용 읽기용| REPLICA
 ```
 
 ### 5) draw.io AWS 아이콘 도식 고도화 경계·구성 요소
