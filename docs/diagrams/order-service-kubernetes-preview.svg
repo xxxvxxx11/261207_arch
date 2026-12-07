@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="1350" viewBox="0 0 1400 1350" role="img" aria-labelledby="title desc">
+<title id="title">쇼핑몰 주문 웹 서비스 Kubernetes 아키텍처</title>
+<desc id="desc">사용자 1명 K3s 단일 노드와 사용자 1,000명 Amazon EKS 다중 가용 영역 구성</desc>
+<defs>
+  <marker id="arrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#475569"/></marker>
+  <marker id="orangeArrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#ea580c"/></marker>
+  <marker id="purpleArrow" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto"><path d="M0,0 L0,6 L9,3 z" fill="#7c3aed"/></marker>
+  <style>
+    .title{font:700 27px Arial,sans-serif;fill:#232f3e}.subtitle{font:600 18px Arial,sans-serif;fill:#232f3e}.label{font:600 14px Arial,sans-serif;fill:#232f3e}.small{font:13px Arial,sans-serif;fill:#334155}.tiny{font:12px Arial,sans-serif;fill:#475569}.boundary{fill:#f8fafc;stroke:#64748b;stroke-width:2}.vpc{fill:#eff6ff;stroke:#3b82f6;stroke-width:2}.az{fill:#fff;stroke:#60a5fa;stroke-width:2}.public{fill:#ecfdf5;stroke:#34d399;stroke-width:2}.private{fill:#fff7ed;stroke:#fb923c;stroke-width:2}.db{fill:#faf5ff;stroke:#a855f7;stroke-width:2}.component{fill:#fff;stroke:#ea580c;stroke-width:2}.rds{fill:#c925d1;stroke:#8e1c9a;stroke-width:2}.alb{fill:#8c4fff;stroke:#6333bd;stroke-width:2}.eks{fill:#ed7100;stroke:#bf5800;stroke-width:2}.line{fill:none;stroke:#475569;stroke-width:2;marker-end:url(#arrow)}.control{fill:none;stroke:#ea580c;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#orangeArrow)}.replication{fill:none;stroke:#7c3aed;stroke-width:2;stroke-dasharray:7 5;marker-end:url(#purpleArrow)}.note{fill:#fff7ed;stroke:#f97316;stroke-width:1.5}.badge{fill:#e2e8f0;stroke:#94a3b8;stroke-width:1}
+  </style>
+</defs>
+<rect width="1400" height="1350" fill="#ffffff"/>
+<text x="45" y="44" class="title">쇼핑몰 주문 웹 서비스 — AWS Kubernetes 아키텍처</text>
+<text x="45" y="70" class="small">AWS 서울 리전 ap-northeast-2 · AWS 2026 아이콘 기반 draw.io 원본의 GitHub 미리보기</text>
+
+<g transform="translate(40,100)">
+  <rect x="0" y="0" width="1320" height="470" rx="12" class="boundary"/>
+  <text x="20" y="32" class="subtitle">사용자 1명 — K3s 단일 노드 최소 구성</text>
+  <text x="20" y="56" class="tiny">단일 EC2, 단일 AZ, 단일 RDS는 각각 단일 장애점</text>
+  <circle cx="85" cy="250" r="28" fill="#e2e8f0" stroke="#64748b" stroke-width="2"/>
+  <text x="64" y="256" class="label">사용자</text>
+
+  <rect x="180" y="80" width="1090" height="340" rx="10" class="vpc"/>
+  <text x="200" y="108" class="label">VPC</text>
+  <rect x="205" y="125" width="1035" height="265" rx="8" class="az"/>
+  <text x="225" y="150" class="label">가용영역 ap-northeast-2a</text>
+  <rect x="230" y="172" width="470" height="185" rx="8" class="public"/>
+  <text x="248" y="197" class="label">퍼블릭 서브넷</text>
+  <rect x="335" y="218" width="250" height="112" rx="8" class="component"/>
+  <text x="354" y="244" class="label">EC2 단일 노드</text>
+  <text x="354" y="264" class="tiny">K3s control plane + worker</text>
+  <rect x="358" y="278" width="75" height="28" rx="5" class="badge"/><text x="370" y="297" class="tiny">Ingress</text>
+  <rect x="455" y="278" width="105" height="28" rx="5" class="badge"/><text x="466" y="297" class="tiny">웹/API Pod</text>
+
+  <rect x="760" y="172" width="440" height="185" rx="8" class="db"/>
+  <text x="780" y="197" class="label">프라이빗 DB 서브넷</text>
+  <ellipse cx="980" cy="257" rx="74" ry="34" class="rds"/>
+  <rect x="906" y="257" width="148" height="40" class="rds"/>
+  <ellipse cx="980" cy="297" rx="74" ry="34" class="rds"/>
+  <text x="930" y="281" style="font:600 14px Arial,sans-serif;fill:#fff">Amazon RDS</text>
+  <text x="944" y="302" style="font:12px Arial,sans-serif;fill:#fff">단일 AZ DB</text>
+
+  <path d="M113 250 H358" class="line"/><text x="206" y="238" class="tiny">HTTPS 요청</text>
+  <path d="M433 292 H455" class="line"/><text x="430" y="274" class="tiny">라우팅</text>
+  <path d="M560 292 H906" class="line"/><text x="680" y="278" class="tiny">SQL 읽기·쓰기</text>
+  <rect x="270" y="382" width="700" height="28" rx="5" class="note"/>
+  <text x="290" y="401" class="tiny">주문 데이터는 RDS에 저장하고, 세션·파일은 Pod/EC2 로컬 저장소에 두지 않는다.</text>
+</g>
+
+<g transform="translate(40,610)">
+  <rect x="0" y="0" width="1320" height="700" rx="12" class="boundary"/>
+  <text x="20" y="32" class="subtitle">사용자 1,000명 — Amazon EKS 다중 AZ + ALB + RDS Multi-AZ</text>
+  <text x="20" y="56" class="tiny">ALB는 요청을 분산하고, 두 AZ의 EC2 워커 노드에서 웹/API Pod를 실행한다.</text>
+  <circle cx="65" cy="310" r="28" fill="#e2e8f0" stroke="#64748b" stroke-width="2"/>
+  <text x="44" y="316" class="label">사용자</text>
+
+  <rect x="140" y="80" width="930" height="560" rx="10" class="vpc"/>
+  <text x="160" y="108" class="label">VPC</text>
+  <rect x="165" y="130" width="405" height="470" rx="8" class="az"/>
+  <text x="185" y="156" class="label">가용영역 ap-northeast-2a</text>
+  <rect x="185" y="178" width="365" height="85" rx="7" class="public"/>
+  <text x="202" y="202" class="label">퍼블릭 서브넷 A</text>
+  <rect x="325" y="207" width="85" height="38" rx="8" class="alb"/>
+  <text x="340" y="232" style="font:600 13px Arial,sans-serif;fill:#fff">ALB A</text>
+  <rect x="185" y="283" width="365" height="170" rx="7" class="private"/>
+  <text x="202" y="307" class="label">프라이빗 워커 노드 서브넷 A</text>
+  <rect x="292" y="330" width="150" height="88" rx="7" class="component"/>
+  <text x="312" y="355" class="label">EC2 워커 A</text>
+  <text x="309" y="377" class="tiny">EKS managed node</text>
+  <rect x="325" y="389" width="82" height="20" rx="4" class="badge"/><text x="335" y="404" class="tiny">웹/API Pod</text>
+  <rect x="185" y="473" width="365" height="105" rx="7" class="db"/>
+  <text x="202" y="497" class="label">프라이빗 DB 서브넷 A</text>
+  <ellipse cx="365" cy="530" rx="65" ry="23" class="rds"/><rect x="300" y="530" width="130" height="28" class="rds"/><ellipse cx="365" cy="558" rx="65" ry="23" class="rds"/>
+  <text x="329" y="549" style="font:600 13px Arial,sans-serif;fill:#fff">RDS 주 DB</text>
+
+  <rect x="600" y="130" width="405" height="470" rx="8" class="az"/>
+  <text x="620" y="156" class="label">가용영역 ap-northeast-2c</text>
+  <rect x="620" y="178" width="365" height="85" rx="7" class="public"/>
+  <text x="637" y="202" class="label">퍼블릭 서브넷 C</text>
+  <rect x="760" y="207" width="85" height="38" rx="8" class="alb"/>
+  <text x="775" y="232" style="font:600 13px Arial,sans-serif;fill:#fff">ALB C</text>
+  <rect x="620" y="283" width="365" height="170" rx="7" class="private"/>
+  <text x="637" y="307" class="label">프라이빗 워커 노드 서브넷 C</text>
+  <rect x="727" y="330" width="150" height="88" rx="7" class="component"/>
+  <text x="747" y="355" class="label">EC2 워커 C</text>
+  <text x="744" y="377" class="tiny">EKS managed node</text>
+  <rect x="760" y="389" width="82" height="20" rx="4" class="badge"/><text x="770" y="404" class="tiny">웹/API Pod</text>
+  <rect x="620" y="473" width="365" height="105" rx="7" class="db"/>
+  <text x="637" y="497" class="label">프라이빗 DB 서브넷 C</text>
+  <ellipse cx="800" cy="530" rx="65" ry="23" class="rds"/><rect x="735" y="530" width="130" height="28" class="rds"/><ellipse cx="800" cy="558" rx="65" ry="23" class="rds"/>
+  <text x="758" y="545" style="font:600 13px Arial,sans-serif;fill:#fff">RDS 대기 DB</text>
+  <text x="752" y="562" style="font:11px Arial,sans-serif;fill:#fff">읽기 요청 없음</text>
+
+  <rect x="1125" y="287" width="150" height="95" rx="10" class="eks"/>
+  <text x="1152" y="318" style="font:700 15px Arial,sans-serif;fill:#fff">Amazon EKS</text>
+  <text x="1145" y="342" style="font:12px Arial,sans-serif;fill:#fff">관리형 control plane</text>
+
+  <path d="M93 310 H325" class="line"/><text x="184" y="296" class="tiny">HTTPS 요청</text>
+  <path d="M93 320 H760" class="line"/><text x="475" y="337" class="tiny">HTTPS 요청</text>
+  <path d="M368 245 V330" class="line"/><text x="382" y="289" class="tiny">대상 그룹</text>
+  <path d="M803 245 V330" class="line"/><text x="817" y="289" class="tiny">대상 그룹</text>
+  <path d="M407 409 V530" class="line"/><text x="420" y="470" class="tiny">SQL 읽기·쓰기</text>
+  <path d="M760 409 H430 V530" class="line"/><text x="546" y="470" class="tiny">SQL 읽기·쓰기</text>
+  <path d="M430 544 H735" class="replication"/><text x="535" y="532" class="tiny">동기 복제 전용</text>
+  <path d="M1125 330 H442" class="control"/><text x="910" y="318" class="tiny">스케줄링·상태 관리</text>
+  <path d="M1125 350 H877" class="control"/><text x="940" y="369" class="tiny">스케줄링·상태 관리</text>
+  <rect x="1080" y="455" width="205" height="88" rx="6" class="note"/>
+  <text x="1096" y="482" class="label">RDS 대기 DB</text>
+  <text x="1096" y="505" class="tiny">주 DB의 동기 복제만 수신</text>
+  <text x="1096" y="526" class="tiny">애플리케이션 읽기 대상 아님</text>
+</g>
+</svg>
